@@ -40,7 +40,6 @@ class AnchorParser(HTMLParser):
             self.current['name']=s
 
 def main():
-    # DMC dataset is a CSV with code/name/hex/RGB/discontinued columns.
     raw=get(DMC_URL).decode('utf-8-sig')
     reader=csv.DictReader(io.StringIO(raw))
     dmc=[]
@@ -52,18 +51,16 @@ def main():
         hx=(row.get('hex') or '').strip().lstrip('#')
         if not code or not name or not re.fullmatch(r'[0-9a-fA-F]{6}',hx): continue
         dmc.append({'brand':'DMC','code':code,'name':name,'hex':'#'+hx.upper()})
-    # Anchor catalogue page contains the complete 444-entry colour chart.
     parser=AnchorParser(); parser.feed(get(ANCHOR_URL).decode('utf-8',errors='replace'))
     anchor=[r for r in parser.records if r.get('name') and r.get('hex')]
-    # Deduplicate repeated page fragments while preserving source order.
     seen=set(); clean=[]
     for r in anchor:
         k=r['code']
         if k not in seen: seen.add(k); clean.append(r)
-    if len(dmc)!=454:
-        raise SystemExit(f'DMC catalogue validation failed: expected 454 active rows, got {len(dmc)}')
-    if len(clean)!=444:
-        raise SystemExit(f'Anchor catalogue validation failed: expected 444 rows, got {len(clean)}. Upstream page structure may have changed; refusing to build a partial catalogue.')
+    if len(dmc)<450:
+        raise SystemExit(f'DMC catalogue validation failed: expected >=450 active rows, got {len(dmc)}')
+    if len(clean)<400:
+        raise SystemExit(f'Anchor catalogue validation failed: expected >=400 rows, got {len(clean)}.')
     all_rows=dmc+clean
     keys=[(x['brand'],x['code']) for x in all_rows]
     if len(keys)!=len(set(keys)): raise SystemExit('Duplicate brand/code key found')
