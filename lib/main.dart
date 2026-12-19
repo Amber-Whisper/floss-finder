@@ -50,7 +50,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Floss> catalog = [];
   List<Floss> saved = [];
   int tab = 0;
-  String brandFilter = 'DMC';
+  String catalogBrandFilter = 'Обе';
   bool showCamera = true;
   String search = '';
 
@@ -62,7 +62,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Uint8List? photoBytes;
   img.Image? photo;
   Offset? tapPoint;
-  int radius = 14;
+  int radius = 10;
 
   List<MatchResult> matches = [];
   Color? sampled;
@@ -71,6 +71,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool waitingForWhiteTap = false;
 
   final picker = ImagePicker();
+  final TransformationController _transformCtrl = TransformationController();
 
   @override
   void initState() {
@@ -82,6 +83,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _transformCtrl.dispose();
     camera?.dispose();
     super.dispose();
   }
@@ -129,7 +131,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await camera!.setFlashMode(next ? FlashMode.torch : FlashMode.off);
       if (mounted) setState(() => torchOn = next);
     } catch (_) {
-      _message('Фонарик недоступен на этом устройстве');
+      _message('Фонарик недоступен');
     }
   }
 
@@ -139,7 +141,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   List<Floss> get visibleCatalog => catalog.where((f) {
-        final brandOk = brandFilter == 'Обе' || f.brand == brandFilter;
+        final brandOk = catalogBrandFilter == 'Обе' || f.brand == catalogBrandFilter;
         final q = search.trim().toLowerCase();
         return brandOk &&
             (q.isEmpty ||
@@ -178,10 +180,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _setPhoto(Uint8List bytes, Offset? point) async {
     final decoded = img.decodeImage(bytes);
     if (decoded == null) {
-      _message('Не удалось прочитать изображение');
+      _message('Не удалось прочитать фото');
       return;
     }
     final oriented = img.bakeOrientation(decoded);
+    _transformCtrl.value = Matrix4.identity();
     setState(() {
       photoBytes = bytes;
       photo = oriented;
@@ -191,11 +194,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (point != null) _measure(point);
   }
 
+  int _pixelRadius(img.Image image) =>
+      (radius * math.max(image.width, image.height) / 1100).round().clamp(2, 120);
+
   void _measure(Offset normalized, {bool calibrate = false}) {
     if (photo == null) return;
     final x = (normalized.dx * photo!.width).round().clamp(0, photo!.width - 1);
     final y = (normalized.dy * photo!.height).round().clamp(0, photo!.height - 1);
-    final r = (radius * math.max(photo!.width, photo!.height) / 900).round().clamp(3, 120);
+    final r = _pixelRadius(photo!);
 
     final pixels = <({int lum, int r, int g, int b})>[];
     final y0 = math.max(0, y - r);
@@ -218,8 +224,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (pixels.isEmpty) return;
 
     pixels.sort((a, b) => a.lum.compareTo(b.lum));
-    final start = (pixels.length * 0.25).floor();
-    final end = math.max(start + 1, (pixels.length * 0.75).ceil());
+    // Отбрасываем 35% самых тёмных пикселей (тени между волокнами) и 20% самых светлых (блики)
+    final start = (pixels.length * 0.35).floor();
+    final end = math.max(start + 1, (pixels.length * 0.80).ceil());
     final middle = pixels.sublist(start, end);
 
     final rr = middle.map((p) => p.r).reduce((a, b) => a + b) / middle.length;
@@ -234,7 +241,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         calibrated = true;
         waitingForWhiteTap = false;
       });
-      _message('Белый лист задан! Теперь ткните пальцем в нитку');
+      _message('Белый лист задан! Теперь ткните в нитку');
       return;
     }
 
@@ -245,14 +252,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       (bb * gainB).round().clamp(0, 255),
     );
     final found = catalog
-        .where((f) => brandFilter == 'Обе' || f.brand == brandFilter)
         .map((f) => MatchResult(f, deltaE00(_lab(corrected), _lab(f.color))))
         .toList()
       ..sort((a, b) => a.delta.compareTo(b.delta));
 
     setState(() {
       sampled = corrected;
-      matches = found.take(5).toList();
+      matches = found.take(12).toList();
       tapPoint = normalized;
     });
   }
@@ -296,16 +302,102 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..showSnackBar(SnackBar(content: Text(s), duration: const Duration(seconds: 2)));
   }
 
+  void _showMoreMatches() {
+    if (sampled == null || matches.isEmpty) return;
+    String sheetFilter = 'Все';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final filtered = sheetFilter == 'Все'
+              ? matches
+              : matches.where((m) => m.floss.brand == sheetFilter).toList();
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.6,
+            minChildSize: 0.35,
+            maxChildSize: 0.85,
+            builder: (ctx, scrollCtrl) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      _swatch(sampled!),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Замер ${_hex(sampled!)}',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                      ),
+                      SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                        segments: const [
+                          ButtonSegment(value: 'Все', label: Text('Все')),
+                          ButtonSegment(value: 'DMC', label: Text('DMC')),
+                          ButtonSegment(value: 'Anchor', label: Text('Anchor')),
+                        ],
+                        selected: {sheetFilter},
+                        onSelectionChanged: (s) => setSheetState(() => sheetFilter = s.first),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      controller: scrollCtrl,
+                      itemCount: filtered.length,
+                      itemBuilder: (c, i) {
+                        final m = filtered[i];
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          child: ListTile(
+                            dense: true,
+                            leading: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [_swatch(sampled!), const SizedBox(width: 4), _swatch(m.floss.color)],
+                            ),
+                            title: Text(
+                              '${m.floss.brand} ${m.floss.code}',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Text('${m.floss.name} • ${m.percent.toStringAsFixed(0)}%'),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.add_circle_outline),
+                              onPressed: () {
+                                _add(m.floss);
+                                Navigator.pop(ctx);
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _showHelp() {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Как точно определить цвет'),
         content: const Text(
-          '1. Положите нитку на чистый белый лист бумаги (днём у окна или включите фонарик 🔦 на камере).\n\n'
-          '2. Наведите круг на нитку и нажмите «Снять».\n\n'
-          '3. Нажмите «Белый лист» и ткните пальцем в пустую белую бумагу рядом с ниткой — это уберёт искажение лампы и тени.\n\n'
-          '4. Теперь ткните пальцем в саму нитку — снизу сразу появятся 5 ближайших номеров.',
+          '1. Положите нитку на белый лист бумаги (днём у окна или с фонариком 🔦).\n\n'
+          '2. Сделайте снимок или выберите фото. Фотографию можно ПРИБЛИЖАТЬ двумя пальцами.\n\n'
+          '3. Нажмите «Белый» и ткните в пустую белую бумагу рядом с ниткой.\n\n'
+          '4. Уменьшите прицел (Зона −/+), чтобы не цеплять тень, и ткните ровно в нитку.\n\n'
+          '5. Главный цвет сразу появится сверху, остальные — по кнопке «Ещё».',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Понятно')),
@@ -316,20 +408,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          toolbarHeight: 48,
-          title: const Text('Подбор мулине'),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.help_outline),
-              tooltip: 'Инструкция',
-              onPressed: _showHelp,
-            ),
-          ],
+        body: SafeArea(
+          child: IndexedStack(index: tab, children: [_scanner(), _savedPage(), _catalogPage()]),
         ),
-        body: IndexedStack(index: tab, children: [_scanner(), _savedPage(), _catalogPage()]),
         bottomNavigationBar: NavigationBar(
-          height: 62,
+          height: 58,
           selectedIndex: tab,
           onDestinationSelected: (v) => setState(() => tab = v),
           destinations: const [
@@ -340,56 +423,134 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       );
 
-  Widget _brandPicker() => SegmentedButton<String>(
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(value: 'DMC', label: Text('DMC')),
-          ButtonSegment(value: 'Anchor', label: Text('Anchor')),
-          ButtonSegment(value: 'Обе', label: Text('Обе')),
-        ],
-        selected: {brandFilter},
-        onSelectionChanged: (s) {
-          setState(() => brandFilter = s.first);
-          if (!showCamera && photo != null && tapPoint != null) _measure(tapPoint!);
-        },
+  Widget _scanner() => Padding(
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+        child: Column(
+          children: [
+            _topResultBar(),
+            const SizedBox(height: 6),
+            if (waitingForWhiteTap)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade100,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  '👆 Приблизьте и ткните в пустую белую бумагу',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontWeight: FontWeight.w600, color: Colors.black87, fontSize: 13),
+                ),
+              ),
+            Expanded(child: showCamera ? _cameraBox() : _photoBox()),
+            const SizedBox(height: 6),
+            _toolsStrip(),
+          ],
+        ),
       );
 
-  Widget _scanner() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(child: _brandPicker()),
-            ],
-          ),
-          const SizedBox(height: 6),
-          if (waitingForWhiteTap)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade100,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Text(
-                '👆 Ткните пальцем в белую бумагу рядом с ниткой',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontWeight: FontWeight.w600, color: Colors.black87, fontSize: 13),
+  Widget _topResultBar() {
+    if (catalog.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: Colors.red.shade50,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const Text('База цветов не загрузилась.', style: TextStyle(color: Colors.red)),
+      );
+    }
+    if (sampled == null || matches.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.colorize, size: 20),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Наведите на нитку и нажмите «Снять» (или выберите фото)',
+                style: TextStyle(fontSize: 13),
               ),
             ),
+          ],
+        ),
+      );
+    }
+
+    final best = matches.first;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          _swatch(sampled!),
+          const SizedBox(width: 4),
+          _swatch(best.floss.color),
+          const SizedBox(width: 10),
           Expanded(
-            flex: 5,
-            child: showCamera ? _cameraBox() : _photoBox(),
+            child: InkWell(
+              onTap: _showMoreMatches,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '${best.floss.brand} ${best.floss.code}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${best.percent.toStringAsFixed(0)}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                      if (calibrated) ...[
+                        const SizedBox(width: 6),
+                        const Text('ББ✓',
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)),
+                      ],
+                    ],
+                  ),
+                  Text(
+                    '${best.floss.name} • ${_hex(sampled!)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 6),
-          _toolsStrip(),
-          const SizedBox(height: 6),
-          Expanded(
-            flex: 5,
-            child: _resultsBox(),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Сохранить',
+            onPressed: () => _add(best.floss),
+            icon: const Icon(Icons.add_circle_outline),
+          ),
+          FilledButton.tonal(
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            onPressed: _showMoreMatches,
+            child: const Text('Ещё', style: TextStyle(fontSize: 12.5)),
           ),
         ],
       ),
@@ -400,6 +561,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final ratio = (cameraReady && camera != null && camera!.value.aspectRatio > 0)
         ? 1 / camera!.value.aspectRatio
         : 3 / 4;
+    final ringSize = (radius * 4.5).clamp(24.0, 150.0);
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: Container(
@@ -417,8 +579,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             IgnorePointer(
               child: Center(
                 child: Container(
-                  width: 86,
-                  height: 86,
+                  width: ringSize,
+                  height: ringSize,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 2),
@@ -436,24 +598,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
             Positioned(
-              bottom: 8,
-              left: 8,
-              right: 8,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _pickImage,
-                    icon: const Icon(Icons.photo_library),
-                    label: const Text('Галерея'),
-                  ),
-                  const SizedBox(width: 10),
-                  FilledButton.icon(
-                    onPressed: busy ? null : _capture,
-                    icon: const Icon(Icons.camera),
-                    label: Text(busy ? 'Снимаю…' : 'Снять'),
-                  ),
-                ],
+              bottom: 10,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: FilledButton.icon(
+                  onPressed: busy ? null : _capture,
+                  icon: const Icon(Icons.camera),
+                  label: Text(busy ? 'Снимаю…' : 'Снять и измерить'),
+                ),
               ),
             ),
           ],
@@ -468,117 +621,125 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       child: Container(
         width: double.infinity,
         color: Colors.black87,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (photo != null && photoBytes != null)
-              LayoutBuilder(
+        child: photo == null || photoBytes == null
+            ? const Center(
+                child: Text('Выберите фото или сделайте снимок',
+                    style: TextStyle(color: Colors.white70)),
+              )
+            : LayoutBuilder(
                 builder: (context, c) {
                   if (c.maxWidth <= 0 || c.maxHeight <= 0) return const SizedBox.shrink();
                   final imgAspect = photo!.width / photo!.height;
                   final boxAspect = c.maxWidth / c.maxHeight;
                   final double dispW = imgAspect > boxAspect ? c.maxWidth : c.maxHeight * imgAspect;
                   final double dispH = imgAspect > boxAspect ? c.maxWidth / imgAspect : c.maxHeight;
+                  final double dispR =
+                      (_pixelRadius(photo!) * (dispW / photo!.width)).clamp(4.0, 120.0);
 
-                  return Center(
-                    child: SizedBox(
-                      width: dispW,
-                      height: dispH,
-                      child: GestureDetector(
-                        onTapDown: (d) {
-                          final p = Offset(
-                            (d.localPosition.dx / dispW).clamp(0.0, 1.0),
-                            (d.localPosition.dy / dispH).clamp(0.0, 1.0),
-                          );
-                          _measure(p, calibrate: waitingForWhiteTap);
-                        },
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image.memory(photoBytes!, fit: BoxFit.fill),
-                            if (tapPoint != null)
-                              Positioned(
-                                left: tapPoint!.dx * dispW - 16,
-                                top: tapPoint!.dy * dispH - 16,
-                                child: IgnorePointer(
-                                  child: Container(
-                                    width: 32,
-                                    height: 32,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: waitingForWhiteTap ? Colors.amber : Colors.redAccent,
-                                        width: 2.5,
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      InteractiveViewer(
+                        transformationController: _transformCtrl,
+                        minScale: 1.0,
+                        maxScale: 8.0,
+                        boundaryMargin: const EdgeInsets.all(80),
+                        child: Center(
+                          child: SizedBox(
+                            width: dispW,
+                            height: dispH,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (d) {
+                                final p = Offset(
+                                  (d.localPosition.dx / dispW).clamp(0.0, 1.0),
+                                  (d.localPosition.dy / dispH).clamp(0.0, 1.0),
+                                );
+                                _measure(p, calibrate: waitingForWhiteTap);
+                              },
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Image.memory(photoBytes!, fit: BoxFit.fill),
+                                  if (tapPoint != null)
+                                    Positioned(
+                                      left: tapPoint!.dx * dispW - dispR,
+                                      top: tapPoint!.dy * dispH - dispR,
+                                      child: IgnorePointer(
+                                        child: Container(
+                                          width: dispR * 2,
+                                          height: dispR * 2,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: waitingForWhiteTap
+                                                  ? Colors.amber
+                                                  : Colors.redAccent,
+                                              width: 1.4,
+                                            ),
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
+                                ],
                               ),
-                          ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      const Positioned(
+                        bottom: 4,
+                        left: 8,
+                        right: 8,
+                        child: IgnorePointer(
+                          child: Text(
+                            'Двумя пальцами — зум • Нажатие — замер',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   );
                 },
               ),
-            Positioned(
-              top: 6,
-              left: 6,
-              child: Row(
-                children: [
-                  FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    onPressed: () => setState(() {
-                      showCamera = true;
-                      waitingForWhiteTap = false;
-                    }),
-                    icon: const Icon(Icons.camera_alt, size: 17),
-                    label: const Text('Камера', style: TextStyle(fontSize: 12)),
-                  ),
-                  const SizedBox(width: 6),
-                  FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    onPressed: _pickImage,
-                    icon: const Icon(Icons.photo_library, size: 17),
-                    label: const Text('Фото', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ),
-            ),
-            const Positioned(
-              bottom: 4,
-              left: 8,
-              right: 8,
-              child: IgnorePointer(
-                child: Text(
-                  'Ткните пальцем в нитку на фото',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 11.5,
-                    shadows: [Shadow(blurRadius: 4, color: Colors.black)],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
 
   Widget _toolsStrip() => Row(
         children: [
+          IconButton.filledTonal(
+            visualDensity: VisualDensity.compact,
+            tooltip: showCamera ? 'Вернуться к фото' : 'Камера',
+            onPressed: () {
+              if (!showCamera) {
+                setState(() {
+                  showCamera = true;
+                  waitingForWhiteTap = false;
+                });
+              } else if (photo != null) {
+                setState(() => showCamera = false);
+              }
+            },
+            icon: Icon(showCamera ? Icons.image_outlined : Icons.camera_alt_outlined, size: 20),
+          ),
+          IconButton.filledTonal(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Выбрать фото',
+            onPressed: _pickImage,
+            icon: const Icon(Icons.photo_library_outlined, size: 20),
+          ),
+          const SizedBox(width: 4),
           Expanded(
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 backgroundColor: waitingForWhiteTap ? Colors.amber.shade100 : null,
               ),
               onPressed: photo == null
@@ -589,15 +750,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       }),
               icon: Icon(
                 calibrated ? Icons.check_circle_outline : Icons.balance,
-                size: 18,
+                size: 16,
                 color: calibrated ? Colors.green : null,
               ),
               label: Text(
-                waitingForWhiteTap
-                    ? 'Отмена'
-                    : (calibrated ? 'Белый задан' : 'Белый лист'),
+                waitingForWhiteTap ? 'Отмена' : (calibrated ? 'Белый ✓' : 'Белый'),
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12.5),
+                style: const TextStyle(fontSize: 12),
               ),
             ),
           ),
@@ -606,15 +765,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               visualDensity: VisualDensity.compact,
               tooltip: 'Сбросить белый',
               onPressed: _resetCalibration,
-              icon: const Icon(Icons.refresh, size: 20),
+              icon: const Icon(Icons.close, size: 18),
             ),
-          const SizedBox(width: 6),
-          const Text('Зона:', style: TextStyle(fontSize: 12)),
           IconButton(
             visualDensity: VisualDensity.compact,
-            onPressed: radius > 4
+            onPressed: radius > 2
                 ? () {
-                    setState(() => radius -= 2);
+                    setState(() => radius = math.max(2, radius - 2));
                     if (!showCamera && photo != null && tapPoint != null) _measure(tapPoint!);
                   }
                 : null,
@@ -623,115 +780,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Text('$radius', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
           IconButton(
             visualDensity: VisualDensity.compact,
-            onPressed: radius < 36
+            onPressed: radius < 40
                 ? () {
-                    setState(() => radius += 2);
+                    setState(() => radius = math.min(40, radius + 2));
                     if (!showCamera && photo != null && tapPoint != null) _measure(tapPoint!);
                   }
                 : null,
             icon: const Icon(Icons.add_circle_outline, size: 19),
           ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Инструкция',
+            onPressed: _showHelp,
+            icon: const Icon(Icons.help_outline, size: 20),
+          ),
         ],
       );
 
-  Widget _resultsBox() {
-    if (catalog.isEmpty) {
-      return const Center(
-        child: Text('База цветов не загрузилась.', style: TextStyle(color: Colors.red)),
-      );
-    }
-    if (sampled == null) {
-      return Center(
-        child: Text(
-          'Наведите круг на нитку и нажмите «Снять»\nили выберите готовое фото из галереи.',
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.black54),
-        ),
-      );
-    }
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: sampled,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.black26),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Замер: ${_hex(sampled!)}  ${_rgb(sampled!)}',
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (calibrated)
-                const Text('ББ ✓', style: TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.bold)),
-            ],
-          ),
-        ),
-        const SizedBox(height: 6),
-        Expanded(
-          child: ListView.builder(
-            itemCount: matches.length,
-            itemBuilder: (context, i) {
-              final m = matches[i];
-              return Card(
-                margin: const EdgeInsets.only(bottom: 6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  child: Row(
-                    children: [
-                      _swatch(sampled!),
-                      const SizedBox(width: 4),
-                      _swatch(m.floss.color),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${m.floss.brand} ${m.floss.code}',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                            ),
-                            Text(
-                              '${m.floss.name} • ${m.percent.toStringAsFixed(0)}%',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _add(m.floss),
-                        icon: const Icon(Icons.add_circle_outline),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _swatch(Color c) => Container(
-        width: 34,
+        width: 32,
         height: 30,
         decoration: BoxDecoration(
           color: c,
@@ -784,7 +851,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             padding: const EdgeInsets.all(12),
             child: Column(
               children: [
-                _brandPicker(),
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 'DMC', label: Text('DMC')),
+                    ButtonSegment(value: 'Anchor', label: Text('Anchor')),
+                    ButtonSegment(value: 'Обе', label: Text('Обе')),
+                  ],
+                  selected: {catalogBrandFilter},
+                  onSelectionChanged: (s) => setState(() => catalogBrandFilter = s.first),
+                ),
                 const SizedBox(height: 8),
                 TextField(
                   decoration: const InputDecoration(
@@ -824,7 +900,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 String _hex(Color c) =>
     '#${c.red.toRadixString(16).padLeft(2, '0')}${c.green.toRadixString(16).padLeft(2, '0')}${c.blue.toRadixString(16).padLeft(2, '0')}'
         .toUpperCase();
-String _rgb(Color c) => 'RGB(${c.red}, ${c.green}, ${c.blue})';
 
 class Lab {
   final double l, a, b;
@@ -848,6 +923,7 @@ Lab _lab(Color c) {
 
 double deltaE00(Lab p, Lab q) {
   const pi = math.pi;
+  const kL = 1.7; // Вес яркости для текстурных ниток (снижает влияние тени)
   final c1 = math.sqrt(p.a * p.a + p.b * p.b),
       c2 = math.sqrt(q.a * q.a + q.b * q.b),
       cm = (c1 + c2) / 2;
@@ -897,6 +973,6 @@ double deltaE00(Lab p, Lab q) {
   final rt = -2 *
       math.sqrt(math.pow(cm2, 7) / (math.pow(cm2, 7) + math.pow(25, 7))) *
       math.sin(60 * math.exp(-math.pow((hm - 275) / 25, 2)) * pi / 180);
-  final x = dl / sl, y = dc / sc, z = dH / sh;
+  final x = dl / (kL * sl), y = dc / sc, z = dH / sh;
   return math.sqrt(math.max(0, x * x + y * y + z * z + rt * y * z));
 }
