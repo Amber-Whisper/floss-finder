@@ -23,6 +23,17 @@ jobs:
         run: flutter create --platforms=android --org app.flossfinder .
       - name: Add Android camera permission
         run: python tool/patch_manifest.py
+      - name: Fix Android camera plugin dependency
+        run: |
+          python - << 'EOF'
+          from pathlib import Path
+          snippet = '\nsubprojects {\n    pluginManager.withPlugin("com.android.library") {\n        dependencies.add("implementation", "androidx.concurrent:concurrent-futures:1.2.0")\n    }\n}\n'
+          for name in ('android/build.gradle.kts', 'android/build.gradle'):
+              p = Path(name)
+              if p.exists():
+                  p.write_text(p.read_text(encoding='utf-8') + snippet, encoding='utf-8')
+                  print('Patched', name)
+          EOF
       - name: Install Flutter dependencies
         run: flutter pub get
       - name: Analyze source
